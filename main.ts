@@ -2,12 +2,15 @@
 //
 // Strategy (all decisions from closed hourly bars only, no look-ahead):
 //   * Momentum entries: a symbol whose close is >1% above its close 18 bars
-//     ago is bought, up to 20% of equity per symbol, at most 4 symbols held.
-//   * Dip entries: a symbol whose close fell >3% over the last 6 bars is
-//     bought as a mean-reversion scalp, same size, only into a free slot.
-//   * Momentum exits: sell when the 18-bar momentum turns below -0.5%, or
-//     the price falls 3% below entry (stop), or rises 8% above entry (take).
-//   * Dip exits: sell at +2% above entry (take) or -2% below entry (stop).
+//     ago is bought, up to 15% of equity per symbol, at most 5 symbols held.
+//   * Dip entries: a symbol whose close fell >2.5% over the last 6 bars AND
+//     whose last hour closed up (bounce confirmation — never catch a knife
+//     still falling) is bought as a mean-reversion scalp, same size, only
+//     into a free slot.
+//   * Momentum exits: sell when the 18-bar momentum turns below -1.5%, or
+//     the price falls 3% below entry (stop). No fixed take-profit: winners
+//     ride while momentum holds.
+//   * Dip exits: sell at +3% above entry (take) or -3% below entry (stop).
 //   * Otherwise the bot holds cash: in a falling market cash is a position.
 //   * At least 24 closes of history are needed before the first trade, so
 //     every signal is computed on real bars, warm-up or not.
@@ -26,24 +29,24 @@ import { createInterface } from "node:readline";
 // --- strategy constants (tuned on the kit's dev window; see README) ---
 // Dev-window result of this exact parameter set (offline replay of the
 // kit's 136 hourly bars, same fee/slippage/impact model as the harness):
-//   Net PnL +391.6 USDC (buy-and-hold -850.0), 35 trades, max drawdown 3.1%.
-// Rolling 72-bar windows: 11-20 trades each, drawdown <= 2.4%, beats
-// buy-and-hold in 6 of 9 windows. The 72h final window is unseen data, so
+//   Net PnL +247.7 USDC (buy-and-hold -850.0), 23 trades, max drawdown 1.8%.
+// Rolling 72-bar windows: 9-17 trades each, drawdown <= 1.6%, beats
+// buy-and-hold in 7 of 9 windows. The 72h final window is unseen data, so
 // the parameters are kept round and few on purpose — no per-symbol fitting,
 // no look-ahead, no over-tuned thresholds.
 const MOM_LOOKBACK = 18; // bars for the momentum signal
 const MOM_BUY_NUM = 101n; // buy when close * 100 > close18 * 101  (> +1%)
 const MOM_BUY_DEN = 100n;
-const MOM_EXIT_NUM = 199n; // sell when close * 200 < close18 * 199 (< -0.5%)
+const MOM_EXIT_NUM = 197n; // sell when close * 200 < close18 * 197 (< -1.5%)
 const MOM_EXIT_DEN = 200n;
 const MOM_STOP_NUM = 97n; // sell when close * 100 <= entry * 97  (-3%)
-const MOM_TAKE_NUM = 108n; // sell when close * 100 >= entry * 108 (+8%)
 const DIP_LOOKBACK = 6; // bars for the dip signal
-const DIP_BUY_NUM = 97n; // buy when close * 100 < close6 * 97  (< -3%)
-const DIP_TAKE_NUM = 102n; // dip sell when close * 100 >= entry * 102 (+2%)
-const DIP_STOP_NUM = 98n; // dip sell when close * 100 <= entry * 98  (-2%)
-const MAX_POSITIONS = 4;
-const WEIGHT_NUM = 20n; // target weight per position: 20% of equity
+const DIP_BUY_NUM = 975n; // buy when close * 1000 < close6 * 975  (< -2.5%)
+const DIP_BUY_DEN = 1000n;
+const DIP_TAKE_NUM = 103n; // dip sell when close * 100 >= entry * 103 (+3%)
+const DIP_STOP_NUM = 97n; // dip sell when close * 100 <= entry * 97  (-3%)
+const MAX_POSITIONS = 5;
+const WEIGHT_NUM = 15n; // target weight per position: 15% of equity
 const WEIGHT_DEN = 100n;
 const MIN_HISTORY = 24; // closes needed before trading
 const MAX_SLIPPAGE_BPS = 10000;
@@ -240,7 +243,6 @@ function decide(account: Account): Order[] {
       if (back18 !== null && cur * MOM_EXIT_DEN < back18 * MOM_EXIT_NUM)
         exit = true;
       if (cur * 100n <= p.entry * MOM_STOP_NUM) exit = true;
-      if (cur * 100n >= p.entry * MOM_TAKE_NUM) exit = true;
     }
     if (exit) {
       selling.add(symbol);
@@ -282,9 +284,12 @@ function decide(account: Account): Order[] {
       .filter((s) => {
         const now = latestClose(s)!;
         const back = closeBack(s, DIP_LOOKBACK);
+        const prev = closeBack(s, 1);
         return (
           back !== null &&
-          now * 100n < back * DIP_BUY_NUM &&
+          prev !== null &&
+          now * DIP_BUY_DEN < back * DIP_BUY_NUM &&
+          now > prev && // bounce confirmation: last hour closed up
           !momCands.some((c) => c.symbol === s)
         );
       })
